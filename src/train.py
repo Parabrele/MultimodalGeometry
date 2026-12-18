@@ -7,6 +7,8 @@ import os
 import time
 from collections import defaultdict
 
+import numpy as np
+
 import torch
 from einops import rearrange
 from tqdm import tqdm
@@ -44,7 +46,6 @@ def extract_multimodal_input(batch):
         return batch.get('data')
     else:
         return batch
-
 
 def _compute_reconstruction_error(x, x_hat):
     """
@@ -384,12 +385,15 @@ def train_multiple_saes(
         monitoring=1, verbose=False,
         checkpoint_path=None,
         checkpoint_interval=5, checkpoint_name="checkpoint.pt",
-        run=None,
+        run=None, crosscoder=False,
     ):
     logs = defaultdict(list)
     for model in saes: model.train()
     best_loss = None
-
+    
+    logit_scale = torch.nn.Parameter(torch.ones([], device=device))
+    optimizer_logit_scale = torch.optim.Adam([logit_scale], lr=1e-3)
+    
     checkpoint = {
         'epoch': 0,
         'model_state_dict': [model.state_dict() for model in saes],
@@ -409,6 +413,10 @@ def train_multiple_saes(
     
     global_step = 0
     global_tokens = 0
+
+    # total_steps = nb_epochs*1200
+    # log_steps = set(np.unique(np.logspace(0, np.log10(total_steps), 5).astype(int)))
+
     for epoch in range(nb_epochs):
 
         start_time = time.time()
@@ -420,23 +428,38 @@ def train_multiple_saes(
         dead_trackers = None
 
         # train_loaders is a list of dataloaders. zip them together to iterate simultaneously.
-        dataloader = zip(*train_loaders)
+        if isinstance(train_loaders, list):
+            dataloader = zip(*train_loaders)
+        # if it is not a list, assume it is already a zipped dataloader that yields batches for all saes at once.
+        else:
+            dataloader = train_loaders
         progress_bar = tqdm(dataloader, disable=not verbose)
         for batch in progress_bar:
             batch_count += 1
             global_step += 1
 
-            xs, z_pres, zs, x_hats = [], [], [], []
+            xs, labels, z_pres, zs, x_hats = [], [], [], [], []
             for i, model in enumerate(saes):
                 optimizer = optimizers[i]
                 optimizer.zero_grad()
-                x = extract_input(batch[i]).to(device, non_blocking=True)
+                x, label = batch[i]
+                x = x.to(device, non_blocking=True)
+
+                mean = x.mean(dim=0)   # (d,)
+                std = x.std(dim=0)     # (d,)
+                label = label.to(device, non_blocking=True)
                 z_pre, z, x_hat = model(x)
                 
                 if i == 0:
                     global_tokens += x.shape[0]
                 
-                xs.append(x), z_pres.append(z_pre), zs.append(z), x_hats.append(x_hat)
+                xs.append(x), labels.append(label), z_pres.append(z_pre), zs.append(z), x_hats.append(x_hat)
+            
+            # if we are training a crosscoder, the codes are all exatly equal, and equal to their sum :
+            if crosscoder:
+                z_sum = sum(zs) # list of tensors of shape [batch_size, code_dim] -> tensor of shape [batch_size, code_dim]
+                zs = [z_sum for _ in zs]
+                x_hats = [model.decode(z_sum) for model in saes]
             
             # for each model select a random other model for cyclic reconstruction
             loss = 0.0
@@ -454,11 +477,29 @@ def train_multiple_saes(
                     model.get_dictionary(),
                     f_E1=model.encode, f_D1=model.decode,
                     f_E2=saes[j].encode, f_D2=saes[j].decode,
+                    labels=(labels[i], labels[j])
                 )
                 for k, v in batch_loss.items():
                     plot_logs[f"sae_{i+1}/{len(saes)}"][k] = v.item() if isinstance(v, torch.Tensor) else v
                 
                 loss += batch_loss["total_loss"]
+            
+            # # InfoNCE loss :
+            # # x_img = torch.nn.functional.normalize(xs[0], dim=-1)
+            # z_img = zs[0]
+            # x_img = saes[1].decode(z_img)
+            # x_img = torch.nn.functional.normalize(x_img, dim=-1)
+            # x_txt = torch.nn.functional.normalize(xs[1], dim=-1)
+            # scale = logit_scale.exp()
+            # logits_i2t = scale * x_txt @ x_img.t()
+            # logits_t2i = scale * x_img @ x_txt.t()
+            # bs = x_img.size(0)
+            # labels = torch.arange(bs).to(device)
+            # loss_i2t = torch.nn.CrossEntropyLoss()(logits_i2t, labels)
+            # loss_t2i = torch.nn.CrossEntropyLoss()(logits_t2i, labels)
+            # loss += (loss_i2t + loss_t2i) / 2
+            
+            # optimizer_logit_scale.zero_grad()
             
             run.log(
                 {f"{k1}/{k2}": v for k1, log_dict in plot_logs.items() for k2, v in log_dict.items()},
@@ -481,6 +522,30 @@ def train_multiple_saes(
             for optimizer in optimizers:
                 optimizer.step()
 
+            # if global_step in log_steps:
+            #     D = model.get_dictionary().T
+            #     print(D.shape)
+            #     D = D / (D.norm(dim=0, keepdim=True) + 1e-8)
+            #     G = D.T @ D
+
+            #     off_diag = G - torch.eye(G.shape[0], device=G.device)
+
+            #     max_coherence = off_diag.abs().max()
+
+            #     fro_offdiag = off_diag.pow(2).sum().sqrt()
+
+            #     eigvals = torch.linalg.eigvalsh(G)
+            #     top_eig = eigvals[-10]
+
+            #     x = off_diag.abs().flatten()
+            #     k = int(0.99 * x.numel())
+            #     p99 = x.kthvalue(k).values
+
+            #     print(f"\nMonitoring D degeneracies at step : {global_step}/{total_steps}")
+            #     print(f"max coherence : {max_coherence}")
+            #     print(f"top eigenvalues : {top_eig}")
+            #     print(f"p99 : {p99}")
+
             if schedulers is not None:
                 for scheduler in schedulers:
                     if scheduler is not None:
@@ -500,7 +565,7 @@ def train_multiple_saes(
             
             progress_bar.set_description(
                 f"Epoch[{epoch+1}/{nb_epochs}], L: {loss.item():.2e}, "
-                f"R2: {torch.tensor([_compute_reconstruction_error(x, x_hat) for x, x_hat in zip(xs, x_hats)]).mean().item():.2f}, "
+                f"R2: {torch.tensor([_compute_reconstruction_error(x, x_hat) for x, x_hat in zip(xs, x_hats)])}, "
                 f"L0: {torch.tensor([l0_eps(z, 0).sum().item() for z in zs]).mean().item():.1f}, "
                 f"Dead: {torch.tensor([dead_tracker.get_dead_ratio() for dead_tracker in dead_trackers]).mean().item()*100:.1f}%"
             )
