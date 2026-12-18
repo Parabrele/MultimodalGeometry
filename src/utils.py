@@ -50,6 +50,8 @@ from sklearn.decomposition import PCA
 from sklearn.linear_model import LinearRegression
 
 from src import losses, train, metrics
+from src.paths import (COCO_DIR, COCO_EMBEDDINGS_DIR, LAION400M_DIR, IMAGENET_EMBEDDINGS_DIR,
+                       IMAGENET_ILSVRC_DIR, IMAGENET_ILSVRC_VAL, DEEL_DATASETS_DIR)
 
 ##########
 # HuggingFace Setup
@@ -116,19 +118,12 @@ def _preprocess_txt(txt, model, processor, max_length):
     return img_feat.squeeze()
 
 def get_coco(batch_size=512, device="cpu", model_name="openai/clip-vit-base-patch32"):
-    DEEL_coco_embeddings_path = "./coco/embeddings/"
-    BROWN_coco_embeddings_path = "/media/data_cifs/projects/prj_multimodal/coco/embeddings/"
-    base_path = BROWN_coco_embeddings_path + model_name
+    base_path = os.path.join(COCO_EMBEDDINGS_DIR, model_name)
     img_path = os.path.join(base_path, "image_features.pt")
     txt_path = os.path.join(base_path, "text_features.pt")
     
-    DEEL_annFile = '/datasets/shared_datasets/coco/annotations/captions_train2017.json'
-    BROWN_annFile = '/media/data_cifs/projects/prj_multimodal/coco/annotations/captions_train2017.json'
-    annFile = BROWN_annFile
-    
-    DEEL_image_dir = '/datasets/shared_datasets/coco/train2017'
-    BROWN_image_dir = '/media/data_cifs/projects/prj_multimodal/coco/train2017'
-    image_dir = BROWN_image_dir
+    annFile = f"{COCO_DIR}/annotations/captions_train2017.json"
+    image_dir = f"{COCO_DIR}/train2017"
     
     coco = COCO(annFile)
 
@@ -208,7 +203,7 @@ def get_coco(batch_size=512, device="cpu", model_name="openai/clip-vit-base-patc
 
     return train_loader
 
-def _download_laion(data_dir="/datasets/shared_datasets/LAION400M/"):
+def _download_laion(data_dir=f"{DEEL_DATASETS_DIR}/LAION400M/"):
     # Load dataset with token
     max_items=100_000
     ds_streamed = load_dataset("laion/laion400m", split="train", streaming=True)
@@ -266,12 +261,10 @@ def _download_laion(data_dir="/datasets/shared_datasets/LAION400M/"):
 
     print(f"Downloaded {len(caption_dict)} images out of {max_items} requested.")
     
-DEEL_laion_path = "/datasets/shared_datasets/LAION400M/"
-BROWN_laion_path = "/media/data_cifs/projects/prj_multimodal/LAION400M/"
-OSCAR_laion_path = "/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/LAION400M/"
+laion_path = LAION400M_DIR + "/"  # machine-dependent, see src/paths.py
 
 @torch.no_grad()
-def get_laion(batch_size=512, device="cpu", model_name="openai/clip-vit-base-patch32", data_dir=OSCAR_laion_path, vision_only=False, max_items=1_000_000):
+def get_laion(batch_size=512, device="cpu", model_name="openai/clip-vit-base-patch32", data_dir=laion_path, vision_only=False, max_items=1_000_000):
     # Load dataset with token
     print("Loading LAION dataset...")
     ds_streamed = load_dataset("laion/laion400m", split="train", streaming=True)
@@ -490,7 +483,7 @@ def get_laion(batch_size=512, device="cpu", model_name="openai/clip-vit-base-pat
 
     return train_loader
 
-def get_laion_raw(target_nb_samples=int(10_000_000*4/3), samples_per_shard=10_000, data_dir=BROWN_laion_path, concurrency=512):
+def get_laion_raw(target_nb_samples=int(10_000_000*4/3), samples_per_shard=10_000, data_dir=laion_path, concurrency=512):
     # Download and save LAION images.
     # - Save metadata to keep track of (id, shard, cap, url), where
     #     - id : unique identifier for each image-caption pair
@@ -648,7 +641,7 @@ def _compute_laion_embeddings(model_name, data_dir, device="cpu"):
 
 def __old_get_laion(batch_size=512, device="cpu", model_name="CLIP"):
     assert model_name in ["CLIP", "SigLIP", "SigLIP2"], f"Unsupported model name: {model_name}. Supported: ['CLIP', 'SigLIP', 'SigLIP2']"
-    laion_dir = "/datasets/shared_datasets/LAION400M/embeddings" + f"/{model_name}"
+    laion_dir = f"{DEEL_DATASETS_DIR}/LAION400M/embeddings" + f"/{model_name}"
     train_dataset = _load_laion_dataset(laion_dir)
     train_loader = torch.utils.data.DataLoader(
         train_dataset,
@@ -912,9 +905,7 @@ imagenet_templates = [
 ]
 
 def get_imagenet(batch_size=512, model_name=clip_name, split="test", device="cpu", shuffle=False, vision_only=False):
-    DEEL_imagenet_embeddings_path = "./imagenet/embeddings/"
-    BROWN_imagenet_embeddings_path = "/media/data_cifs/projects/multimodal/imagenet/embeddings/"
-    base_path = BROWN_imagenet_embeddings_path + model_name
+    base_path = os.path.join(IMAGENET_EMBEDDINGS_DIR, model_name)
     train_path = 'train.pt'
     test_path = 'test.pt'
     if split == "train":
@@ -952,10 +943,9 @@ def get_imagenet(batch_size=512, model_name=clip_name, split="test", device="cpu
         model, processor, max_length = _get_model(model_name, device=device)
 
         if not found_img_file:
-            DEEL_imagenet_data_path = '/datasets/shared_datasets/imagenet/ILSVRC/Data/CLS-LOC/' + ('train' if split == "train" else "val")
-            BROWN_imagenet_data_path = '/media/data_cifs/projects/prj_video_imagenet/imagenet/ILSVRC/Data/CLS-LOC/' + ('train' if split == "train" else "val2")
+            imagenet_data_path = os.path.join(IMAGENET_ILSVRC_DIR, 'train' if split == "train" else IMAGENET_ILSVRC_VAL)
             _dataset = ImageNetDataset(
-                BROWN_imagenet_data_path,
+                imagenet_data_path,
                 partial(_preprocess_img, model=model, processor=processor, max_length=max_length),
             )
             loader = torch.utils.data.DataLoader(
@@ -1018,9 +1008,7 @@ def get_imagenet(batch_size=512, model_name=clip_name, split="test", device="cpu
                 subdirs = sorted([p.name for p in Path(path).iterdir() if p.is_dir()])
                 return {name: idx for idx, name in enumerate(subdirs)}
 
-            DEEL_class_to_idx_path = '/datasets/shared_datasets/imagenet/ILSVRC/Data/CLS-LOC/val'
-            BROWN_class_to_idx_path = '/media/data_cifs/projects/prj_video_imagenet/imagenet/ILSVRC/Data/CLS-LOC/val2'
-            class_to_idx = get_class_to_idx(BROWN_class_to_idx_path)
+            class_to_idx = get_class_to_idx(os.path.join(IMAGENET_ILSVRC_DIR, IMAGENET_ILSVRC_VAL))
             idx_to_class = {v: k for k, v in class_to_idx.items()}
             
             url = "https://storage.googleapis.com/download.tensorflow.org/data/imagenet_class_index.json"
@@ -1090,7 +1078,7 @@ def get_imagenet(batch_size=512, model_name=clip_name, split="test", device="cpu
     return train_loader, classes_features
 
 def get_fashionIQ(batch_size=512, model_name=clip_name, device="cpu", split="train"):
-    base_path = "/datasets/shared_datasets/fashion_iq/embeddings/" + model_name
+    base_path = f"{DEEL_DATASETS_DIR}/fashion_iq/embeddings/" + model_name
     cdd_path = os.path.join(base_path, "candidate_features.pt")
     trg_path = os.path.join(base_path, "target_features.pt")
     txt_path = os.path.join(base_path, "text_features.pt")
@@ -1103,8 +1091,8 @@ def get_fashionIQ(batch_size=512, model_name=clip_name, device="cpu", split="tra
         # prepare model
         model, processor, max_length = _get_model(model_name, device=device)
 
-        image_path = "/datasets/shared_datasets/fashion_iq/images/"
-        captions_path = "/datasets/shared_datasets/fashion_iq/captions/" # cap.{itemtype}.{split}.json
+        image_path = f"{DEEL_DATASETS_DIR}/fashion_iq/images/"
+        captions_path = f"{DEEL_DATASETS_DIR}/fashion_iq/captions/" # cap.{itemtype}.{split}.json
         
         # get metadata, a list of dicts with keys: target->id, candidate->id, captions->list of captions
         meta = []
@@ -1126,7 +1114,7 @@ def get_fashionIQ(batch_size=512, model_name=clip_name, device="cpu", split="tra
         for itemtype in ["dress", "shirt", "toptee"]:
             with open(
                 os.path.join(
-                    "/datasets/shared_datasets/fashion_iq", "image_url", f"asin2url.{itemtype}.txt"
+                    f"{DEEL_DATASETS_DIR}/fashion_iq", "image_url", f"asin2url.{itemtype}.txt"
                 ), 'r'
             ) as f:
                 # each line in the file is id\tthen the url
@@ -1227,7 +1215,7 @@ def get_fashionIQ(batch_size=512, model_name=clip_name, device="cpu", split="tra
     print(f"Text features shape: {text_features.shape}, memory: {text_features.element_size() * text_features.nelement() / 1024**2:.2f} MB")
     
     """
-    captions_path = "/datasets/shared_datasets/fashion_iq/captions/" # cap.{itemtype}.{split}.json
+    captions_path = f"{DEEL_DATASETS_DIR}/fashion_iq/captions/" # cap.{itemtype}.{split}.json
     meta = []
     for itemtype in ["dress", "shirt", "toptee"]:
         with open(os.path.join(captions_path, f"cap.{itemtype}.{split}.json"), 'r') as f:
@@ -1243,7 +1231,7 @@ def get_fashionIQ(batch_size=512, model_name=clip_name, device="cpu", split="tra
     for itemtype in ["dress", "shirt", "toptee"]:
         with open(
             os.path.join(
-                "/datasets/shared_datasets/fashion_iq", "image_url", f"asin2url.{itemtype}.txt"
+                f"{DEEL_DATASETS_DIR}/fashion_iq", "image_url", f"asin2url.{itemtype}.txt"
             ), 'r'
         ) as f:
             # each line in the file is id\tthen the url
@@ -1848,14 +1836,14 @@ def feature_visualisation(sae, model_name, device, feature_idxs=None, return_vis
     if isinstance(feature_idxs, int):
         feature_idxs = [feature_idxs]
         
-    base_path = "/datasets/shared_datasets/LAION400M/embeddings/" + model_name
+    base_path = f"{DEEL_DATASETS_DIR}/LAION400M/embeddings/" + model_name
     img_path = os.path.join(base_path, "image_features.pt")
     txt_path = os.path.join(base_path, "text_features.pt")
 
     class CustomDataset(torch.utils.data.Dataset):
         def __init__(self, return_img=False):
-            self.image_path = "/datasets/shared_datasets/LAION400M/images/"
-            self.captions_path = "/datasets/shared_datasets/LAION400M/captions/captions.json" # dict idx -> caption
+            self.image_path = f"{DEEL_DATASETS_DIR}/LAION400M/images/"
+            self.captions_path = f"{DEEL_DATASETS_DIR}/LAION400M/captions/captions.json" # dict idx -> caption
             # find out the subset of images available from the captions file, from the idxs in the dict
             with open(self.captions_path, 'r') as f:
                 self.captions = json.load(f)

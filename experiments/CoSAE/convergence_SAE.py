@@ -1,8 +1,9 @@
 import os, gc, sys
 
-PROJECT_ROOT = "/oscar/data/tserre/Users/gdhimola/MultimodalGeometry"
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # repo root, on any machine
 os.chdir(PROJECT_ROOT)
 sys.path.insert(0, PROJECT_ROOT)
+from src.paths import SHAREGPT4V_DIR
 
 from PIL import Image
 
@@ -65,8 +66,8 @@ os.environ["TOKENIZERS_PARALLELISM"] = "false"
 d_model = 4096
 model_name = "test"
 
-Z_path = '/media/data_cifs/projects/prj_multimodal/ShareGPT4V/data/'
-OSCAR_path = '/cifs/data/tserre_lrs/projects/projects/prj_multimodal/ShareGPT4V/data/'
+Z_path = f'{SHAREGPT4V_DIR}/'
+OSCAR_path = f'{SHAREGPT4V_DIR}/'
 
 class ShareGPT4VDataset(torch.utils.data.Dataset):
     def __init__(self, path=OSCAR_path, chat_format="description"):

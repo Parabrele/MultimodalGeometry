@@ -1,8 +1,9 @@
 import os, gc, sys, requests
 
-PROJECT_ROOT = "/oscar/data/tserre/Users/gdhimola/MultimodalGeometry"
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # repo root, on any machine
 os.chdir(PROJECT_ROOT)
 sys.path.insert(0, PROJECT_ROOT)
+from src.paths import GREGOIRE_DIR, IMAGENET_DIR
 
 from PIL import Image
 
@@ -40,8 +41,6 @@ from datetime import datetime
 
 import wandb
 
-import pandas as pd
-
 from src.utils import SAE_loss, _train_cycle_isoE
 
 def free():
@@ -50,8 +49,9 @@ def free():
 
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
-split = "test"
-out_dir = os.path.join("/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/waterbirds", split)
+root = IMAGENET_DIR
+split = "val"
+out_dir = os.path.join(f"{GREGOIRE_DIR}/coco_txt_features", split)
 os.makedirs(out_dir, exist_ok=True)
 
 device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -75,16 +75,25 @@ siglip_processor = SiglipProcessor.from_pretrained(siglip_name)
 
 d_model = 768
 
-vit_feats, dino_feats, siglip_feats = [], [], []
+siglip_txt_feats = []
 
-root = "/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/waterbirds/waterbird_complete95_forest2water2"
-df = pd.read_csv(os.path.join(root, "metadata.csv"))
+annFile = f"{GREGOIRE_DIR}/coco/annotations/captions_val2017.json"
+image_dir = f"{GREGOIRE_DIR}/coco/val2017"
 
-train_data = (root + "/" + df[df["split"] == 0]["img_filename"]).tolist()
-val_data   = (root + "/" + df[df["split"] == 1]["img_filename"]).tolist()
-test_data  = (root + "/" + df[df["split"] == 2]["img_filename"]).tolist()
+coco = COCO(annFile)
 
-class WaterbirdsImageDataset(torch.utils.data.Dataset):
+# Prepare image-caption pairs
+data = []
+for img_id in coco.getImgIds():
+    img_info = coco.loadImgs(img_id)[0]
+    file_path = os.path.join(image_dir, img_info['file_name'])
+    captions = [ann['caption'] for ann in coco.loadAnns(coco.getAnnIds(imgIds=img_id))]
+    for caption in captions:
+        data.append((file_path, caption))
+        break
+
+
+class CocoCaptionDataset(torch.utils.data.Dataset):
     def __init__(self, data):
         self.data = data
 
@@ -92,26 +101,20 @@ class WaterbirdsImageDataset(torch.utils.data.Dataset):
         return len(self.data)
 
     def __getitem__(self, idx):
-        img_path = self.data[idx]
-        I = Image.open(img_path)
-        if I.mode != "RGB":
-            I = I.convert("RGB")
-        return I
+        img_path, caption = self.data[idx]
+        # I = Image.open(img_path)
+        # if I.mode != 'RGB':
+        #     I = I.convert('RGB')
+        return None, caption
 
-if split=="train":
-    data = train_data
-elif split=="val":
-    data = val_data
-elif split=="test":
-    data = test_data
-waterbirds_dataset = WaterbirdsImageDataset(data)
+coco_dataset = CocoCaptionDataset(data)
 loader = DataLoader(
-    waterbirds_dataset,
+    coco_dataset,
     batch_size=256,
     shuffle=False,
     num_workers=8,
     pin_memory=True,
-    collate_fn=lambda b: b,
+    collate_fn=lambda b: [x[1] for x in b],
 )
 
 @torch.no_grad()
@@ -123,27 +126,14 @@ def flush(name, chunks):
     torch.save(torch.cat(chunks, dim=0), path)
     # chunks.clear()
 
-for i, images in enumerate(tqdm(loader)):
-    images = [img.convert("RGB") for img in images]
+try:
+    max_length=siglip.config.max_position_embeddings
+except:
+    max_length=None
 
-    x = vit_processor(images=images, return_tensors="pt").to(device)
-    vit_cls = vit(**x).last_hidden_state[:, 0].half().cpu()
-    vit_feats.append(vit_cls)
+for i, captions in enumerate(tqdm(loader)):
+    txt_inputs = siglip_processor(text=captions, return_tensors="pt", padding="max_length", truncation=True, max_length=max_length).to(device)
+    txt_feats = siglip.get_text_features(**txt_inputs).half().cpu()
+    siglip_txt_feats.append(txt_feats)
 
-    x = dinov2_processor(images=images, return_tensors="pt").to(device)
-    dino_cls = dinov2(**x).last_hidden_state[:, 0].half().cpu()
-    dino_feats.append(dino_cls)
-
-    x = siglip_processor(images=images, return_tensors="pt").to(device)
-    siglip_cls = siglip.get_image_features(**x).half().cpu()
-    siglip_feats.append(siglip_cls)
-
-    # if (i + 1) % 100 == 0:
-    #     flush("vit", vit_feats)
-    #     flush("dinov2", dino_feats)
-    #     flush("siglip", siglip_feats)
-    #     gc.collect()
-
-flush("vit", vit_feats)
-flush("dinov2", dino_feats)
-flush("siglip", siglip_feats)
+flush("siglip", siglip_txt_feats)

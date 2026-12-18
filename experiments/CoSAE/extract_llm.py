@@ -1,8 +1,9 @@
 import os, gc, sys
 
-PROJECT_ROOT = "/oscar/data/tserre/Users/gdhimola/MultimodalGeometry"
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # repo root, on any machine
 os.chdir(PROJECT_ROOT)
 sys.path.insert(0, PROJECT_ROOT)
+from src.paths import GREGOIRE_DIR
 
 import torch
 from src.saebench_dataset_utils import get_multi_label_train_test_data
@@ -46,7 +47,7 @@ all_ds_names = [
 ]
 
 for ds_name in all_ds_names:
-    out_dir = os.path.join("/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/llm_activations", ds_name)
+    out_dir = os.path.join(f"{GREGOIRE_DIR}/llm_activations", ds_name)
     os.makedirs(out_dir, exist_ok=True)
 
     ds_train, ds_test = get_multi_label_train_test_data(ds_name, 10**3, 10**3, 42)

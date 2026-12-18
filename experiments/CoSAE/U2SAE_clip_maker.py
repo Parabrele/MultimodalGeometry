@@ -2,9 +2,10 @@
 
 import os, gc, sys
 
-PROJECT_ROOT = "/oscar/data/tserre/Users/gdhimola/MultimodalGeometry"
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # repo root, on any machine
 os.chdir(PROJECT_ROOT)
 sys.path.insert(0, PROJECT_ROOT)
+from src.paths import CHECKPOINTS_DIR, GREGOIRE_DIR, IMAGENET_DIR
 
 from functools import partial
 
@@ -42,18 +43,18 @@ device = "cuda" if torch.cuda.is_available() else "cpu"
 
 # imagenet (for zero-shot classification accuracy)
 # images :
-imagenet_val_path = "/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/imagenet_features/val/dinov2_large.pt"
+imagenet_val_path = f"{GREGOIRE_DIR}/imagenet_features/val/dinov2_large.pt"
 X_imagenet_val = torch.load(imagenet_val_path, map_location="cpu")
 
 # labels :
 try:
-    Y_imagenet = torch.load("/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/imagenet_features/val/labels.pt", map_location="cpu")
+    Y_imagenet = torch.load(f"{GREGOIRE_DIR}/imagenet_features/val/labels.pt", map_location="cpu")
 except FileNotFoundError:
-    _dataset = ImageFolder("/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_video_imagenet/mae/data/imagenet/val")
+    _dataset = ImageFolder(f"{IMAGENET_DIR}/val")
     Y_imagenet = torch.tensor(_dataset.targets)   # shape (N,)
-    torch.save(Y_imagenet, "/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/imagenet_features/val/labels.pt")
+    torch.save(Y_imagenet, f"{GREGOIRE_DIR}/imagenet_features/val/labels.pt")
 
-label2embed = torch.load("/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/imagenet_features/roberta_labels.pt", map_location="cpu")
+label2embed = torch.load(f"{GREGOIRE_DIR}/imagenet_features/roberta_labels.pt", map_location="cpu")
 
 # # coco (for SAE training)
 # # images :
@@ -79,11 +80,11 @@ def load_sharded_pt(pattern, device="cpu"):
     return torch.cat(tensors, dim=0)
 
 # captions
-txt_pattern = "/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/laion6m_features/train/roberta_txt_*.pt"
+txt_pattern = f"{GREGOIRE_DIR}/laion6m_features/train/roberta_txt_*.pt"
 X_laion6m_train_txt = load_sharded_pt(txt_pattern)
 
 # images
-img_pattern = "/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/laion6m_features/train/dinov2_img_*.pt"
+img_pattern = f"{GREGOIRE_DIR}/laion6m_features/train/dinov2_img_*.pt"
 X_laion6m_train_img = load_sharded_pt(img_pattern)
 
 print(X_laion6m_train_img.shape, X_laion6m_train_txt.shape, flush=True)
@@ -560,7 +561,7 @@ for hyperparams, run_name in zip([hparams[i] for i in subset[:]], [run_names[i] 
             )
         else:
             # extract the datetime from the list of available checkpoints for the run_name of interest
-            checkpoint_dir = f"/oscar/data/tserre/Users/gdhimola/MultimodalGeometry/checkpoints/{project_name}/{group_name}/"
+            checkpoint_dir = f"{CHECKPOINTS_DIR}/{project_name}/{group_name}/"
             files = os.listdir(checkpoint_dir)
 
             def matches_run(f, run_name):
@@ -573,7 +574,7 @@ for hyperparams, run_name in zip([hparams[i] for i in subset[:]], [run_names[i] 
             file_name = run_files[0]
             date_time_str = file_name.split("cycleisoE_")[1].split(".pt")[0]
             
-            checkpoint_path = f"/oscar/data/tserre/Users/gdhimola/MultimodalGeometry/checkpoints/cycle_SAE/{group_name}/imagenet_{run_name}_batchtopk_8_L0_38_cycleisoE_{date_time_str}.pt"
+            checkpoint_path = f"{CHECKPOINTS_DIR}/cycle_SAE/{group_name}/imagenet_{run_name}_batchtopk_8_L0_38_cycleisoE_{date_time_str}.pt"
             checkpoint = torch.load(checkpoint_path, map_location=torch.device('cpu'), weights_only=False)
             
             saes = []

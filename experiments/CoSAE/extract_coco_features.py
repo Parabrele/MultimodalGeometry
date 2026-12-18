@@ -1,8 +1,9 @@
 import os, gc, sys, requests
 
-PROJECT_ROOT = "/oscar/data/tserre/Users/gdhimola/MultimodalGeometry"
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # repo root, on any machine
 os.chdir(PROJECT_ROOT)
 sys.path.insert(0, PROJECT_ROOT)
+from src.paths import GREGOIRE_DIR, IMAGENET_DIR
 
 from PIL import Image
 
@@ -48,9 +49,9 @@ def free():
 
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
-root = "/cifs/data/tserre_lrs/projects/projects/prj_video_imagenet/mae/data/imagenet"
+root = IMAGENET_DIR
 split = "val"
-out_dir = os.path.join("/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/coco_img_features", split)
+out_dir = os.path.join(f"{GREGOIRE_DIR}/coco_img_features", split)
 os.makedirs(out_dir, exist_ok=True)
 
 device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -76,8 +77,8 @@ d_model = 768
 
 vit_feats, dino_feats, siglip_feats = [], [], []
 
-annFile = "/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/coco/annotations/captions_val2017.json"
-image_dir = "/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/coco/val2017"
+annFile = f"{GREGOIRE_DIR}/coco/annotations/captions_val2017.json"
+image_dir = f"{GREGOIRE_DIR}/coco/val2017"
 
 coco = COCO(annFile)
 

@@ -1,8 +1,9 @@
 import os, gc, sys
 
-PROJECT_ROOT = "/oscar/data/tserre/Users/gdhimola/MultimodalGeometry"
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # repo root, on any machine
 os.chdir(PROJECT_ROOT)
 sys.path.insert(0, PROJECT_ROOT)
+from src.paths import CHECKPOINTS_DIR, GREGOIRE_DIR, IMAGENET_DIR
 
 from functools import partial
 
@@ -40,41 +41,41 @@ device = "cuda" if torch.cuda.is_available() else "cpu"
 
 # imagenet :
 # images :
-imagenet_train_vit_path = "/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/imagenet_features/train/vit.pt"
-imagenet_train_dinov2_path = "/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/imagenet_features/train/dinov2.pt"
-imagenet_train_siglip_path = "/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/imagenet_features/train/siglip.pt"
+imagenet_train_vit_path = f"{GREGOIRE_DIR}/imagenet_features/train/vit.pt"
+imagenet_train_dinov2_path = f"{GREGOIRE_DIR}/imagenet_features/train/dinov2.pt"
+imagenet_train_siglip_path = f"{GREGOIRE_DIR}/imagenet_features/train/siglip.pt"
 
-imagenet_val_vit_path = "/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/imagenet_features/val/vit.pt"
-imagenet_val_dinov2_path = "/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/imagenet_features/val/dinov2.pt"
-imagenet_val_siglip_path = "/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/imagenet_features/val/siglip.pt"
+imagenet_val_vit_path = f"{GREGOIRE_DIR}/imagenet_features/val/vit.pt"
+imagenet_val_dinov2_path = f"{GREGOIRE_DIR}/imagenet_features/val/dinov2.pt"
+imagenet_val_siglip_path = f"{GREGOIRE_DIR}/imagenet_features/val/siglip.pt"
 
 # labels :
 try:
-    train_labels = torch.load("/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/imagenet_features/train/labels.pt", map_location="cpu")
-    val_labels = torch.load("/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/imagenet_features/val/labels.pt", map_location="cpu")
+    train_labels = torch.load(f"{GREGOIRE_DIR}/imagenet_features/train/labels.pt", map_location="cpu")
+    val_labels = torch.load(f"{GREGOIRE_DIR}/imagenet_features/val/labels.pt", map_location="cpu")
 #if files not found :
 except FileNotFoundError:
     # create label tensors
-    _dataset = ImageFolder("/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_video_imagenet/mae/data/imagenet/train")
+    _dataset = ImageFolder(f"{IMAGENET_DIR}/train")
     train_labels = torch.tensor(_dataset.targets)   # shape (N,)
-    _dataset = ImageFolder("/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_video_imagenet/mae/data/imagenet/val")
+    _dataset = ImageFolder(f"{IMAGENET_DIR}/val")
     val_labels = torch.tensor(_dataset.targets)   # shape (N,)
     # save label tensors
-    torch.save(train_labels, "/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/imagenet_features/train/labels.pt")
-    torch.save(val_labels, "/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/imagenet_features/val/labels.pt")
+    torch.save(train_labels, f"{GREGOIRE_DIR}/imagenet_features/train/labels.pt")
+    torch.save(val_labels, f"{GREGOIRE_DIR}/imagenet_features/val/labels.pt")
 
 # coco :
 # images :
-coco_val_img_vit_path = "/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/coco_img_features/val/vit.pt"
-coco_val_img_dinov2_path = "/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/coco_img_features/val/dinov2.pt"
-coco_val_img_siglip_path = "/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/coco_img_features/val/siglip.pt"
+coco_val_img_vit_path = f"{GREGOIRE_DIR}/coco_img_features/val/vit.pt"
+coco_val_img_dinov2_path = f"{GREGOIRE_DIR}/coco_img_features/val/dinov2.pt"
+coco_val_img_siglip_path = f"{GREGOIRE_DIR}/coco_img_features/val/siglip.pt"
 
 # captions :
-coco_val_cap_siglip_path = "/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/coco_txt_features/val/siglip.pt"
+coco_val_cap_siglip_path = f"{GREGOIRE_DIR}/coco_txt_features/val/siglip.pt"
 
 # waterbirds :
 
-wb_root = "/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/waterbirds"
+wb_root = f"{GREGOIRE_DIR}/waterbirds"
 wb_train_vit_path = wb_root + "/train/vit.pt"
 wb_train_dinov2_path = wb_root + "/train/dinov2.pt"
 wb_train_siglip_path = wb_root + "/train/siglip.pt"
@@ -100,7 +101,7 @@ print(f"test set :\n\ty {(y_test==0).sum()} - {(y_test==1).sum()}\n\tplace {(pla
 
 # CelebA :
 
-ca_root = "/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/CelebA_featres"
+ca_root = f"{GREGOIRE_DIR}/CelebA_featres"
 ca_train_labels = ca_root + "/train/labels.pt"
 ca_train_vit = ca_root + "/train/vit.pt"
 ca_train_dinov2 = ca_root + "/train/dinov2.pt"
@@ -438,10 +439,10 @@ hyperparams_0 = {
     "num_epochs": num_epochs,
     "N_tokens": N_tokens,
     "chat_format": "description",
-    "alpha_tr": 1e-0,
-    "alpha_tr_dist": 1e+3,
-    "alpha_cont": 1e-1,
-    "alpha_cont_dist": 1e+3,
+    "alpha_tr": 1e-9,
+    "alpha_tr_dist": 1e-9,
+    "alpha_cont": 1e-9,
+    "alpha_cont_dist": 1e-9,
     "alpha_IsoE": 1e-9,
     "alpha_dcy": 1.0,
     "alpha_cy": 1e-9,
@@ -456,23 +457,112 @@ hyperparams_0 = {
     "prop_corrupt": 0.0,
 }
 
-# --- p x q sweep ---
-p_values = [0.001, 0.01, 0.1, 1.0]
-q_values = [0.0, 0.1, 0.25, 0.5, 0.75, 1.0]
+hyperparams_USAE = hyperparams_0.copy()
+hyperparams_USAE["alpha_tr"] = 2.0
 
-sweep_hparams = []
-sweep_run_names = []
+hyperparams_cySAE = hyperparams_0.copy()
+hyperparams_cySAE["alpha_cy"] = 1e-1
 
-for p_val in p_values:
-    for q_val in q_values:
-        hp = hyperparams_0.copy()
-        hp["prop_matched"] = p_val
-        hp["prop_corrupt"] = q_val
-        sweep_hparams.append(hp)
-        sweep_run_names.append(f"pq_sweep_p{p_val}_q{q_val}")
+hyperparams_USAE_1 = hyperparams_0.copy()
+hyperparams_USAE_1["alpha_tr"] = 1e-0
 
-N = len(sweep_hparams)
-print("there are", N, "total runs")
+hyperparams_cross = hyperparams_0.copy()
+hyperparams_cross["alpha_cont"] = 1e-1
+
+hyperparams_U2SAE = hyperparams_0.copy()
+hyperparams_U2SAE["alpha_tr"] = 1e-0
+hyperparams_U2SAE["alpha_cont"] = 1e-1
+
+hyperparams_U2SAE_cy = hyperparams_0.copy()
+hyperparams_U2SAE_cy["alpha_cy"] = 1e-1
+hyperparams_U2SAE_cy["alpha_tr"] = 1e-0
+hyperparams_U2SAE_cy["alpha_cont"] = 1e-1
+
+hyperparams_USAE_dist = hyperparams_0.copy()
+hyperparams_USAE_dist["alpha_tr_dist"] = 1e+3
+
+hyperparams_cross_dist = hyperparams_0.copy()
+hyperparams_cross_dist["alpha_cont_dist"] = 1e+3
+
+hyperparams_U2SAE_dist = hyperparams_0.copy()
+hyperparams_U2SAE_dist["alpha_tr_dist"] = 1e+3
+hyperparams_U2SAE_dist["alpha_cont_dist"] = 1e+3
+
+hyperparams_U2SAE_dist_cy = hyperparams_0.copy()
+hyperparams_U2SAE_dist_cy["alpha_cy"] = 1e-1
+hyperparams_U2SAE_dist_cy["alpha_tr_dist"] = 1e+3
+hyperparams_U2SAE_dist_cy["alpha_cont_dist"] = 1e+3
+
+hyperparams_U3SAE_p0001 = hyperparams_0.copy()
+hyperparams_U3SAE_p0001["alpha_tr"] = 1e-0
+hyperparams_U3SAE_p0001["alpha_cont"] = 1e-1
+hyperparams_U3SAE_p0001["alpha_tr_dist"] = 1e+3
+hyperparams_U3SAE_p0001["alpha_cont_dist"] = 1e+3
+hyperparams_U3SAE_p0001["prop_matched"] = 0.001
+
+hyperparams_U3SAE_p001 = hyperparams_0.copy()
+hyperparams_U3SAE_p001["alpha_tr"] = 1e-0
+hyperparams_U3SAE_p001["alpha_cont"] = 1e-1
+hyperparams_U3SAE_p001["alpha_tr_dist"] = 1e+3
+hyperparams_U3SAE_p001["alpha_cont_dist"] = 1e+3
+hyperparams_U3SAE_p001["prop_matched"] = 0.01
+
+hyperparams_U3SAE_p01 = hyperparams_0.copy()
+hyperparams_U3SAE_p01["alpha_tr"] = 1e-0
+hyperparams_U3SAE_p01["alpha_cont"] = 1e-1
+hyperparams_U3SAE_p01["alpha_tr_dist"] = 1e+3
+hyperparams_U3SAE_p01["alpha_cont_dist"] = 1e+3
+hyperparams_U3SAE_p01["prop_matched"] = 0.1
+
+hyperparams_U3SAE_p1 = hyperparams_0.copy()
+hyperparams_U3SAE_p1["alpha_tr"] = 1e-0
+hyperparams_U3SAE_p1["alpha_cont"] = 1e-1
+hyperparams_U3SAE_p1["alpha_tr_dist"] = 1e+3
+hyperparams_U3SAE_p1["alpha_cont_dist"] = 1e+3
+hyperparams_U3SAE_p1["prop_matched"] = 1.0
+
+hyperparams_U2SAE_p0001 = hyperparams_0.copy()
+hyperparams_U2SAE_p0001["alpha_tr"] = 1e-0
+hyperparams_U2SAE_p0001["alpha_cont"] = 1e-1
+hyperparams_U2SAE_p0001["alpha_tr_dist"] = 1e-9
+hyperparams_U2SAE_p0001["alpha_cont_dist"] = 1e-9
+hyperparams_U2SAE_p0001["prop_matched"] = 0.001
+
+hyperparams_U2SAE_p001 = hyperparams_0.copy()
+hyperparams_U2SAE_p001["alpha_tr"] = 1e-0
+hyperparams_U2SAE_p001["alpha_cont"] = 1e-1
+hyperparams_U2SAE_p001["alpha_tr_dist"] = 1e-9
+hyperparams_U2SAE_p001["alpha_cont_dist"] = 1e-9
+hyperparams_U2SAE_p001["prop_matched"] = 0.01
+
+hyperparams_U2SAE_p01 = hyperparams_0.copy()
+hyperparams_U2SAE_p01["alpha_tr"] = 1e-0
+hyperparams_U2SAE_p01["alpha_cont"] = 1e-1
+hyperparams_U2SAE_p01["alpha_tr_dist"] = 1e-9
+hyperparams_U2SAE_p01["alpha_cont_dist"] = 1e-9
+hyperparams_U2SAE_p01["prop_matched"] = 0.1
+
+hyperparams_U2SAE_p1 = hyperparams_0.copy()
+hyperparams_U2SAE_p1["alpha_tr"] = 1e-0
+hyperparams_U2SAE_p1["alpha_cont"] = 1e-1
+hyperparams_U2SAE_p1["alpha_tr_dist"] = 1e-9
+hyperparams_U2SAE_p1["alpha_cont_dist"] = 1e-9
+hyperparams_U2SAE_p1["prop_matched"] = 1.0
+
+run_names = ["vanilla",
+             "USAE", "cySAE", "USAE_1", "crosscoder", "U2SAE", "cyU2SAE",
+             "USAE_dist", "crosscoder_dist", "U2SAE_dist", "cyU2SAE_dist",
+             "U2SAE p=0.001", "U2SAE p=0.01", "U2SAE p=0.1", "U2SAE p=1.0",
+             "U3SAE p=0.001", "U3SAE p=0.01", "U3SAE p=0.1", "U3SAE p=1.0",
+            ]
+
+hparams = [
+    hyperparams_0,
+    hyperparams_USAE, hyperparams_cySAE, hyperparams_USAE_1, hyperparams_cross, hyperparams_U2SAE, hyperparams_U2SAE_cy,
+    hyperparams_USAE_dist, hyperparams_cross_dist, hyperparams_U2SAE_dist, hyperparams_U2SAE_dist_cy,
+    hyperparams_U2SAE_p0001, hyperparams_U2SAE_p001, hyperparams_U2SAE_p01, hyperparams_U2SAE_p1,
+    hyperparams_U3SAE_p0001, hyperparams_U3SAE_p001, hyperparams_U3SAE_p01, hyperparams_U3SAE_p1,
+]
 
 timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
 
@@ -483,10 +573,8 @@ txt_path = os.path.join(out_dir, f"bench_{timestamp}.txt")
 r2s = {}
 data = {}
 
-gpu_num = 2
-max_GPUs = 3
-indices = list(range(N))[int(gpu_num*N/max_GPUs):int((gpu_num+1)*N/max_GPUs)]
-for hyperparams, run_name in zip([sweep_hparams[i] for i in indices], [sweep_run_names[i] for i in indices]):
+indices = [16]
+for hyperparams, run_name in zip([hparams[i] for i in indices], [run_names[i] for i in indices]):
     loss = SAE_loss(
         alpha_tr=hyperparams["alpha_tr"],
         alpha_tr_dist=hyperparams["alpha_tr_dist"],
@@ -498,7 +586,7 @@ for hyperparams, run_name in zip([sweep_hparams[i] for i in indices], [sweep_run
     )
 
     project_name = "cycle_SAE"
-    group_name = "vision_pq_sweep"
+    group_name = "vision_archived"
     TRAIN=True
     run = wandb.init(
         project=project_name,
@@ -516,8 +604,7 @@ for hyperparams, run_name in zip([sweep_hparams[i] for i in indices], [sweep_run
         X_dino=X_dino_train,
         X_siglip=X_siglip_train,
         batch_size=hyperparams["batch_size"], num_workers=6,
-        match_prob=hyperparams["prop_matched"],
-        corrupt_prob=hyperparams["prop_corrupt"],
+        match_prob=hyperparams["prop_matched"]
     )
     print(" Done.")
 
@@ -539,7 +626,7 @@ for hyperparams, run_name in zip([sweep_hparams[i] for i in indices], [sweep_run
             )
         else:
             # extract the datetime from the list of available checkpoints for the run_name of interest
-            checkpoint_dir = f"/oscar/data/tserre/Users/gdhimola/MultimodalGeometry/checkpoints/cycle_SAE/{group_name}/"
+            checkpoint_dir = f"{CHECKPOINTS_DIR}/cycle_SAE/{group_name}/"
             files = os.listdir(checkpoint_dir)
 
             def matches_run(f, run_name):
@@ -552,7 +639,7 @@ for hyperparams, run_name in zip([sweep_hparams[i] for i in indices], [sweep_run
             file_name = run_files[0]
             date_time_str = file_name.split("cycleisoE_")[1].split(".pt")[0]
             
-            checkpoint_path = f"/oscar/data/tserre/Users/gdhimola/MultimodalGeometry/checkpoints/cycle_SAE/{group_name}/imagenet_{run_name}_batchtopk_8_L0_38_cycleisoE_{date_time_str}.pt"
+            checkpoint_path = f"{CHECKPOINTS_DIR}/cycle_SAE/{group_name}/imagenet_{run_name}_batchtopk_8_L0_38_cycleisoE_{date_time_str}.pt"
             checkpoint = torch.load(checkpoint_path, map_location=torch.device('cpu'), weights_only=False)
             
             saes = []

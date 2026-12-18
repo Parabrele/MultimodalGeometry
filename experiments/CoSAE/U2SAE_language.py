@@ -1,8 +1,9 @@
 import os, gc, sys, itertools
 
-PROJECT_ROOT = "/oscar/data/tserre/Users/gdhimola/MultimodalGeometry"
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # repo root, on any machine
 os.chdir(PROJECT_ROOT)
 sys.path.insert(0, PROJECT_ROOT)
+from src.paths import CHECKPOINTS_DIR, GREGOIRE_DIR
 
 from functools import partial
 
@@ -442,7 +443,7 @@ for hyperparams, run_name in zip([hparams[i] for i in indices], [run_names[i] fo
             )
         else:
             # extract the datetime from the list of available checkpoints for the run_name of interest
-            checkpoint_dir = f"/oscar/data/tserre/Users/gdhimola/MultimodalGeometry/checkpoints/cycle_SAE/{group_name}/"
+            checkpoint_dir = f"{CHECKPOINTS_DIR}/cycle_SAE/{group_name}/"
             files = os.listdir(checkpoint_dir)
 
             def matches_run(f, run_name):
@@ -455,7 +456,7 @@ for hyperparams, run_name in zip([hparams[i] for i in indices], [run_names[i] fo
             file_name = run_files[0]
             date_time_str = file_name.split("cycleisoE_")[1].split(".pt")[0]
             
-            checkpoint_path = f"/oscar/data/tserre/Users/gdhimola/MultimodalGeometry/checkpoints/cycle_SAE/{group_name}/imagenet_{run_name}_batchtopk_8_L0_38_cycleisoE_{date_time_str}.pt"
+            checkpoint_path = f"{CHECKPOINTS_DIR}/cycle_SAE/{group_name}/imagenet_{run_name}_batchtopk_8_L0_38_cycleisoE_{date_time_str}.pt"
             checkpoint = torch.load(checkpoint_path, map_location=torch.device('cpu'), weights_only=False)
             
             saes = []
@@ -490,7 +491,7 @@ for hyperparams, run_name in zip([hparams[i] for i in indices], [run_names[i] fo
             match_prob=hyperparams["prop_matched"]
         )
 
-        llm_data_root = "/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/llm_activations"
+        llm_data_root = f"{GREGOIRE_DIR}/llm_activations"
 
         all_ds_names = [
             "LabHC/bias_in_bios",

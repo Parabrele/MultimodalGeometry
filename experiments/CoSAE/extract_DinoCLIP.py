@@ -6,9 +6,10 @@
 
 import os, gc, sys, requests
 
-PROJECT_ROOT = "/oscar/data/tserre/Users/gdhimola/MultimodalGeometry"
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # repo root, on any machine
 os.chdir(PROJECT_ROOT)
 sys.path.insert(0, PROJECT_ROOT)
+from src.paths import GREGOIRE_DIR, IMAGENET_DIR, VIDEO_IMAGENET_DIR
 
 import asyncio
 from io import BytesIO
@@ -41,9 +42,9 @@ from tqdm import tqdm
 
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
-root = "/cifs/data/tserre_lrs/projects/projects/prj_video_imagenet/mae/data/imagenet"
+root = IMAGENET_DIR
 split = "train"
-out_dir = os.path.join("/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/laion6m_features", split)
+out_dir = os.path.join(f"{GREGOIRE_DIR}/laion6m_features", split)
 os.makedirs(out_dir, exist_ok=True)
 
 device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -72,8 +73,8 @@ def mean_pooling(model_output, attention_mask):
 # ----------
 
 def run_coco_extraction():
-    annFile = f"/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/coco/annotations/captions_{split}2017.json"
-    image_dir = f"/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/coco/{split}2017"
+    annFile = f"{GREGOIRE_DIR}/coco/annotations/captions_{split}2017.json"
+    image_dir = f"{GREGOIRE_DIR}/coco/{split}2017"
 
     coco = COCO(annFile)
 
@@ -153,7 +154,7 @@ def run_laion6m_extraction():
         return list(imgs), list(captions)
 
     dataset = (
-        wds.WebDataset("/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/laion6m_wds/{00000..00559}.tar")
+        wds.WebDataset(f"{GREGOIRE_DIR}/laion6m_wds/{{00000..00559}}.tar")
         .decode("pil")
         .to_tuple("jpg", "txt")
     )
@@ -332,11 +333,11 @@ def extract_imagenet_class_embeddings():
         subdirs = sorted([p.name for p in Path(path).iterdir() if p.is_dir()])
         return {name: idx for idx, name in enumerate(subdirs)}
 
-    class2idxpath = '/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_video_imagenet/imagenet/ILSVRC/Data/CLS-LOC/val2'
+    class2idxpath = f'{VIDEO_IMAGENET_DIR}/imagenet/ILSVRC/Data/CLS-LOC/val2'
     class_to_idx = get_class_to_idx(class2idxpath)
     idx_to_class = {v: k for k, v in class_to_idx.items()}
 
-    classes_path = '/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/gregoire/imagenet_features/roberta_labels.pt'
+    classes_path = f'{GREGOIRE_DIR}/imagenet_features/roberta_labels.pt'
 
     url = "https://storage.googleapis.com/download.tensorflow.org/data/imagenet_class_index.json"
     with urllib.request.urlopen(url) as f:

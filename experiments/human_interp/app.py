@@ -31,7 +31,7 @@ from flask import Flask, jsonify, render_template, request, send_from_directory,
 app = Flask(__name__)
 app.secret_key = os.environ.get("EXPERIMENT_SECRET_KEY", "dev-secret-change-me")
 
-PROJECT_ROOT = "/home/gdhimola/MultimodalGeometry"
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # repo root, on any machine
 os.chdir(PROJECT_ROOT)
 sys.path.insert(0, PROJECT_ROOT)
 

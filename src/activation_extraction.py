@@ -4,6 +4,10 @@
 
 import os
 import argparse
+try:
+    from src.paths import SHAREGPT4V_DIR
+except ImportError:  # run as `python src/activation_extraction.py`
+    from paths import SHAREGPT4V_DIR
 
 import torch
 import torch.distributed as dist
@@ -28,7 +32,7 @@ def parse_args():
     parser = argparse.ArgumentParser()
 
     # data
-    parser.add_argument("--data_path", type=str, default="/media/data_cifs/projects/prj_multimodal/ShareGPT4V/data/")
+    parser.add_argument("--data_path", type=str, default=f"{SHAREGPT4V_DIR}/")
     parser.add_argument("--return_type", type=str, default="description", choices=["image", "description", "image-description", "description-image"], help="What to return from the dataset. A-B means the sequence contains A followed by B and we extract activations of B contextualized by A.")
 
     # model
@@ -82,7 +86,7 @@ def parse_layer_spec(layer_spec_str, num_layers):
 # -------------------------
 
 class ShareGPT4VDataset(torch.utils.data.Dataset):
-    def __init__(self, path='/media/data_cifs/projects/prj_multimodal/ShareGPT4V/data/', return_type="description"):
+    def __init__(self, path=f'{SHAREGPT4V_DIR}/', return_type="description"):
         if return_type not in ["image", "description", "image-description", "description-image", "VQA"]:
             raise ValueError("return_type must be one of ['image', 'description', 'image-description', 'description-image', 'VQA']")
         self.return_type = return_type
