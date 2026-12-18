@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Feature Similarity Experiment</title>
+<style>
+  :root {
+    --img-size: 110px;
+    --tri-w: 260px;
+    --tri-h: 230px;
+  }
+  body {
+    font-family: -apple-system, Segoe UI, Roboto, sans-serif;
+    background: #111318;
+    color: #eee;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 24px;
+    margin: 0;
+  }
+  #intro, #done {
+    max-width: 560px;
+    text-align: center;
+    margin-top: 60px;
+  }
+  #intro input {
+    padding: 8px 12px;
+    font-size: 16px;
+    border-radius: 6px;
+    border: 1px solid #444;
+    margin-right: 8px;
+  }
+  button {
+    padding: 10px 18px;
+    font-size: 15px;
+    border-radius: 8px;
+    border: none;
+    background: #4a7fff;
+    color: white;
+    cursor: pointer;
+  }
+  button:hover { background: #6a97ff; }
+  button:disabled { background: #555; cursor: default; }
+
+  #progress {
+    font-size: 13px;
+    color: #999;
+    margin-bottom: 8px;
+  }
+
+  .triangle {
+    position: relative;
+    width: var(--tri-w);
+    height: var(--tri-h);
+  }
+  .triangle img {
+    position: absolute;
+    width: var(--img-size);
+    height: var(--img-size);
+    object-fit: cover;
+    border-radius: 8px;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.5);
+  }
+  .triangle .pos-top {
+    top: 0;
+    left: calc(50% - var(--img-size) / 2);
+  }
+  .triangle .pos-bl {
+    bottom: 0;
+    left: calc(50% - var(--img-size) - 8px);
+  }
+  .triangle .pos-br {
+    bottom: 0;
+    left: calc(50% + 8px);
+  }
+
+  #ref-panel {
+    display: flex;
+    justify-content: center;
+    margin-bottom: 12px;
+  }
+  #ref-label {
+    text-align: center;
+    font-size: 13px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #aaa;
+    margin-bottom: 4px;
+  }
+
+  #bottom-row {
+    display: flex;
+    gap: 60px;
+    margin-top: 24px;
+  }
+  .choice-col {
+    text-align: center;
+    cursor: pointer;
+    padding: 12px;
+    border-radius: 12px;
+    border: 2px solid transparent;
+    transition: border-color 0.1s, background 0.1s;
+  }
+  .choice-col:hover {
+    border-color: #4a7fff;
+    background: rgba(74,127,255,0.08);
+  }
+  .choice-label {
+    font-size: 13px;
+    color: #888;
+    margin-top: 6px;
+  }
+
+  #experiment { display: none; flex-direction: column; align-items: center; }
+</style>
+</head>
+<body>
+
+<div id="intro">
+  <h2>Feature Similarity Task</h2>
+  <p>
+    You'll see a group of 3 images at the top (REF), and two more groups of 3
+    images below, left and right. Click the group (left or right) that you
+    think is <strong>more similar</strong> to the top group, based on
+    whatever visual feature or theme the top group seems to share.
+  </p>
+  <p>There's no fixed number of trials remaining warning — just work at your own pace.</p>
+  <input id="pid" type="text" placeholder="Participant ID" />
+  <button id="start-btn">Start</button>
+</div>
+
+<div id="experiment">
+  <div id="progress"></div>
+  <div id="ref-label">Reference</div>
+  <div id="ref-panel" class="triangle">
+    <img class="pos-top" />
+    <img class="pos-bl" />
+    <img class="pos-br" />
+  </div>
+
+  <div id="bottom-row">
+    <div class="choice-col" id="left-col" data-side="left">
+      <div class="triangle">
+        <img class="pos-top" />
+        <img class="pos-bl" />
+        <img class="pos-br" />
+      </div>
+      <div class="choice-label">Click if more similar (← or A)</div>
+    </div>
+    <div class="choice-col" id="right-col" data-side="right">
+      <div class="triangle">
+        <img class="pos-top" />
+        <img class="pos-bl" />
+        <img class="pos-br" />
+      </div>
+      <div class="choice-label">Click if more similar (→ or D)</div>
+    </div>
+  </div>
+</div>
+
+<div id="done" style="display:none;">
+  <h2>Thank you!</h2>
+  <p>You've completed all trials. You may close this window.</p>
+</div>
+
+<script>
+let shownAt = null;
+let nTrials = 0;
+
+function setTriangleImages(container, paths) {
+  const imgs = container.querySelectorAll("img");
+  imgs[0].src = "/images/" + paths[0].split("/").pop();
+  imgs[1].src = "/images/" + paths[1].split("/").pop();
+  imgs[2].src = "/images/" + paths[2].split("/").pop();
+}
+
+async function loadNextTrial() {
+  const res = await fetch("/api/next_trial");
+  const data = await res.json();
+
+  if (data.done) {
+    document.getElementById("experiment").style.display = "none";
+    document.getElementById("done").style.display = "block";
+    return;
+  }
+
+  document.getElementById("progress").textContent =
+    `Trial ${data.trial_order + 1} / ${data.n_trials}`;
+
+  setTriangleImages(document.getElementById("ref-panel"), data.ref_images);
+  setTriangleImages(document.querySelector("#left-col .triangle"), data.left_images);
+  setTriangleImages(document.querySelector("#right-col .triangle"), data.right_images);
+
+  shownAt = data.shown_at_ms;
+}
+
+async function submitResponse(side) {
+  const rt_ms = Date.now() - shownAt;
+  await fetch("/api/respond", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ response: side, rt_ms }),
+  });
+  loadNextTrial();
+}
+
+document.getElementById("left-col").addEventListener("click", () => submitResponse("left"));
+document.getElementById("right-col").addEventListener("click", () => submitResponse("right"));
+
+document.addEventListener("keydown", (e) => {
+  if (document.getElementById("experiment").style.display === "none") return;
+  if (e.key === "ArrowLeft" || e.key.toLowerCase() === "a") submitResponse("left");
+  if (e.key === "ArrowRight" || e.key.toLowerCase() === "d") submitResponse("right");
+});
+
+document.getElementById("start-btn").addEventListener("click", async () => {
+  const pid = document.getElementById("pid").value.trim();
+  if (!pid) { alert("Please enter a participant ID"); return; }
+
+  const res = await fetch("/api/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ participant_id: pid }),
+  });
+  const data = await res.json();
+  if (data.error) { alert(data.error); return; }
+
+  nTrials = data.n_trials;
+  document.getElementById("intro").style.display = "none";
+  document.getElementById("experiment").style.display = "flex";
+  loadNextTrial();
+});
+</script>
+</body>
+</html>

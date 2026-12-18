@@ -1,9 +1,12 @@
 from datetime import datetime
-import os, requests, zipfile, hashlib, random
+import os, requests, zipfile, hashlib, random, gc
 from io import BytesIO
 from webdataset import TarWriter
 import base64
 from copy import deepcopy
+
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 
 from pathlib import Path
 import json
@@ -59,7 +62,10 @@ from huggingface_hub import login
 with open("hf_token.txt") as f:
     token = f.read().strip()
 
-login(token=token)
+try:
+    login(token=token)
+except Exception:
+    print("WARNING : could not login to HF.")
 
 ##########
 # Get Datasets
@@ -99,14 +105,14 @@ def _preprocess_img(img, model, processor, max_length):
         return img_feat.squeeze()
     image_tensor = processor(images=img, return_tensors="pt")['pixel_values'].to(model.device)
     img_feat = model.get_image_features(pixel_values=image_tensor)
-    img_feat /= img_feat.norm(dim=-1, keepdim=True)
+    # img_feat /= img_feat.norm(dim=-1, keepdim=True)
     return img_feat.squeeze()
 
 @torch.no_grad()
 def _preprocess_txt(txt, model, processor, max_length):
     image_tensor = processor(text=txt, return_tensors="pt", padding="max_length", truncation=True, max_length=max_length).to(model.device)
     img_feat = model.get_text_features(**image_tensor)
-    img_feat /= img_feat.norm(dim=-1, keepdim=True)
+    # img_feat /= img_feat.norm(dim=-1, keepdim=True)
     return img_feat.squeeze()
 
 def get_coco(batch_size=512, device="cpu", model_name="openai/clip-vit-base-patch32"):
@@ -262,9 +268,10 @@ def _download_laion(data_dir="/datasets/shared_datasets/LAION400M/"):
     
 DEEL_laion_path = "/datasets/shared_datasets/LAION400M/"
 BROWN_laion_path = "/media/data_cifs/projects/prj_multimodal/LAION400M/"
+OSCAR_laion_path = "/files22_lrsresearch/CLPS_Serre_Lab/projects/prj_multimodal/LAION400M/"
 
 @torch.no_grad()
-def get_laion(batch_size=512, device="cpu", model_name="openai/clip-vit-base-patch32", data_dir=BROWN_laion_path, vision_only=False, max_items=1_000_000):
+def get_laion(batch_size=512, device="cpu", model_name="openai/clip-vit-base-patch32", data_dir=OSCAR_laion_path, vision_only=False, max_items=1_000_000):
     # Load dataset with token
     print("Loading LAION dataset...")
     ds_streamed = load_dataset("laion/laion400m", split="train", streaming=True)
@@ -1452,7 +1459,9 @@ class SAE_loss:
     def __init__(self,
                  reconstruction_loss=None, # used for the demi-cycle consistency loss. If None, will use mse_loss.
                  alpha_tr=0., # Primary loss : translation reconstruction loss - requires matching pairs - supervised
+                 alpha_tr_dist=0., # distribution version of the translation reconstruction loss - no matching pairs
                  alpha_cont=0., # Primary loss : contrastive loss - requires matching pairs - supervised
+                 alpha_cont_dist=0., # distribution version of the contrastive loss - no matching pairs
                  alpha_IsoE=0., # Secondary loss : IsoE loss - does not require matching pairs - self supervised
                  alpha_dcy=1., # Secondary loss : demi-cycle consistency loss (= reconstruction)
                                #                  does not require matching pairs - self supervised
@@ -1461,28 +1470,36 @@ class SAE_loss:
                  ):
         self.reconstruction_loss = reconstruction_loss if reconstruction_loss is not None else lambda *args, **kwargs: losses.mse_loss(*args, **kwargs, penalty=1e-3)
         self.alpha_tr = alpha_tr
+        self.alpha_tr_dist = alpha_tr_dist
         self.alpha_cont = alpha_cont
+        self.alpha_cont_dist = alpha_cont_dist
         self.alpha_IsoE = alpha_IsoE
         self.alpha_dcy = alpha_dcy
         self.alpha_cy = alpha_cy
-    
+        
     def __call__(self, *args, **kwargs):
         # don't compute the losses that will be multiplied by 0.
         l_tr = losses.tr_loss(*args, **kwargs) if self.alpha_tr > 0 else 0.
         l_cont = losses.cont_loss(*args, **kwargs) if self.alpha_cont > 0 else 0.
+        l_cont_dist = losses.cont_dist_loss(*args, **kwargs) if self.alpha_cont_dist > 0 else 0.
+        l_tr_dist = losses.tr_dist_loss(*args, **kwargs) if self.alpha_tr_dist > 0 else 0.
         l_dcy = self.reconstruction_loss(*args, **kwargs) if self.alpha_dcy > 0 else 0.
         l_cy = losses.cy_loss(*args, **kwargs) if self.alpha_cy > 0 else 0.
         l_IsoE = losses.IsoE_loss(*args, **kwargs) if self.alpha_IsoE > 0 else 0.
 
         return {
             "tr_loss": l_tr,
+            "tr_dist_loss": l_tr_dist,
             "cont_loss": l_cont,
+            "cont_dist_loss": l_cont_dist,
             "dcy_loss": l_dcy,
             "cy_loss": l_cy,
             "IsoE_loss": l_IsoE,
             "total_loss": (
             l_tr   * self.alpha_tr +
+            l_tr_dist * self.alpha_tr_dist +
             l_cont * self.alpha_cont +
+            l_cont_dist * self.alpha_cont_dist +
             l_dcy  * self.alpha_dcy +
             l_cy   * self.alpha_cy +
             l_IsoE * self.alpha_IsoE
@@ -1585,15 +1602,19 @@ def _train_cycle_isoE(loss, train_loaders,
                       expansion_factor=8, top_k=20, archi="MP",
                       lr=5e-4, epochs=5, N_tokens=None, batch_size=None, dataset_name="laion",
                       device="cpu", run=None,
+                      N_models=None, # when train_loaders is not a list, we need to know how many models to train to initialize them.
                       shared_init=False,
                       shared_weights=False,
                      ):
     # train a familly of SAEs with cycle consistency on several train loaders. When loss includes primary losses, the train loaders must provide matching pairs.
     
-    nb_concepts = d_model * expansion_factor
+    nb_concepts = int(d_model * expansion_factor) if isinstance(d_model, int) else [int(d*expansion_factor) for d in d_model]
+    if isinstance(nb_concepts, list):
+        n_ = max(nb_concepts)
+        nb_concepts = [n_ for _ in nb_concepts]
     
     if batch_size is None:
-        batch_size = train_loaders[0].batch_size
+        batch_size = train_loaders[0].batch_size if isinstance(train_loaders, list) else train_loaders.batch_size
 
     if archi not in supported_archi:
         raise ValueError(f"Unsupported architecture: {archi}. Supported architectures: {supported_archi}")
@@ -1606,16 +1627,21 @@ def _train_cycle_isoE(loss, train_loaders,
     saes = []
     losses = []
     
-    for _ in range(len(train_loaders)):
+    for model_idx in range(len(train_loaders) if isinstance(train_loaders, list) else N_models):
         sae, criterion_1, alpha = initialize_dictionary(
-            archi, top_k, d_model, nb_concepts, maxialpha, batch_size, device=device
+            archi, top_k,
+            (d_model if isinstance(d_model, int) else d_model[model_idx]),
+            (nb_concepts if isinstance(d_model, int) else nb_concepts[model_idx]),
+            maxialpha, batch_size, device=device
         )
         sae.to(device).train()
         saes.append(sae)
         loss_ = SAE_loss(
             reconstruction_loss=criterion_1,
             alpha_tr=loss.alpha_tr,
+            alpha_tr_dist=loss.alpha_tr_dist,
             alpha_cont=loss.alpha_cont,
+            alpha_cont_dist=loss.alpha_cont_dist,
             alpha_IsoE=loss.alpha_IsoE,
             alpha_dcy=loss.alpha_dcy,
             alpha_cy=loss.alpha_cy,
@@ -2498,8 +2524,8 @@ def plot_modality_score(modality_score, energy, frequency, sae_name, mu_B=False)
     # plt.grid(axis='y', alpha=0.75)
     plt.text(0.05, 0.95, f"Mean: {mu:.4f}\nStd: {std:.4f}", transform=plt.gca().transAxes, fontsize=12, verticalalignment='top', bbox=dict(boxstyle="round", facecolor="white", alpha=0.5))
     os.makedirs(f"./figures/{sae_name.replace('.pt', '')}/modality", exist_ok=True)
-    plt.savefig(f"./figures/{sae_name.replace('.pt', '')}/modality/modality{"_B" if mu_B else ""}.png", dpi=300, bbox_inches='tight')
-    plt.savefig(f"./figures/{sae_name.replace('.pt', '')}/modality/modality{"_B" if mu_B else ""}.pdf")
+    plt.savefig(f"./figures/{sae_name.replace('.pt', '')}/modality/modality{'_B' if mu_B else ''}.png", dpi=300, bbox_inches='tight')
+    plt.savefig(f"./figures/{sae_name.replace('.pt', '')}/modality/modality{'_B' if mu_B else ''}.pdf")
     plt.show()
     
     mu_weighted = (modality_temp * energy).sum() / energy.sum()
@@ -2517,8 +2543,8 @@ def plot_modality_score(modality_score, energy, frequency, sae_name, mu_B=False)
     # plt.yscale("log")
     # plt.grid(axis='y', alpha=0.75)
     plt.text(0.05, 0.95, f"Mean: {mu_weighted:.4f}\nStd: {std_weighted:.4f}", transform=plt.gca().transAxes, fontsize=12, verticalalignment='top', bbox=dict(boxstyle="round", facecolor="white", alpha=0.5))
-    plt.savefig(f"./figures/{sae_name.replace('.pt', '')}/modality/modality{"_B" if mu_B else ""}_weighted.png", dpi=300, bbox_inches='tight')
-    plt.savefig(f"./figures/{sae_name.replace('.pt', '')}/modality/modality{"_B" if mu_B else ""}_weighted.pdf")
+    plt.savefig(f"./figures/{sae_name.replace('.pt', '')}/modality/modality{'_B' if mu_B else ''}_weighted.png", dpi=300, bbox_inches='tight')
+    plt.savefig(f"./figures/{sae_name.replace('.pt', '')}/modality/modality{'_B' if mu_B else ''}_weighted.pdf")
     plt.show()
     
     plt.rcdefaults()
@@ -2559,8 +2585,8 @@ def plot_energy_density(image_energy, text_energy, sae_name, weighted=False, mu_
     plt.gca().set_aspect('equal', adjustable='box')
 
     os.makedirs(f"./figures/{sae_name.replace('.pt', '')}/energy", exist_ok=True)
-    plt.savefig(f"./figures/{sae_name.replace('.pt', '')}/energy/energy{"_B" if mu_B else ""}_scatter{("_weighted" if weighted else "")}.png", dpi=300, bbox_inches='tight')
-    plt.savefig(f"./figures/{sae_name.replace('.pt', '')}/energy/energy{"_B" if mu_B else ""}_scatter{("_weighted" if weighted else "")}.pdf")
+    plt.savefig(f"./figures/{sae_name.replace('.pt', '')}/energy/energy{'_B' if mu_B else ''}_scatter{('_weighted' if weighted else '')}.png", dpi=300, bbox_inches='tight')
+    plt.savefig(f"./figures/{sae_name.replace('.pt', '')}/energy/energy{'_B' if mu_B else ''}_scatter{('_weighted' if weighted else '')}.pdf")
 
     plt.show()
     plt.rcdefaults()
@@ -4317,3 +4343,694 @@ def data_classifiability(sae, I, T, sae_name, eps=0.05, skip_plot=False):
         }
     }, save=True)
     plt.rcdefaults()
+
+
+
+##########
+# Misc
+##########
+
+"""
+Minimal implementation of Algorithm 1: Cross-Model Activation Alignment
+from "Cross-Architecture Model Diffing with Crosscoders" (arXiv:2602.11729)
+
+Aligns activation vectors from two models with different tokenizers by
+greedily matching decoded text windows, then taking each window's final
+token activation as the aligned pair.
+
+Inputs assumed to be pre-computed (e.g. via HuggingFace hooks):
+    - tokens_a, hidden_states_a  for Model A
+    - tokens_b, hidden_states_b  for Model B
+"""
+
+import unicodedata
+from nnsight import LanguageModel
+
+def normalize(text: str) -> str:
+    """Normalize text for comparison (lowercased, NFC unicode)."""
+    return unicodedata.normalize("NFC", text).strip()
+
+def is_non_content(token_id: int, tokenizer) -> bool:
+    """Skip pure whitespace or special tokens (BOS, EOS, PAD, etc.)."""
+    if token_id in tokenizer.all_special_ids:
+        return True
+    decoded = tokenizer.decode([token_id])
+    return decoded.strip() == ""
+
+def _excruciatingly_slow_align_activations(
+        tokens_a: list[int], # shape : (seq_len_a,)
+        tokenizer_a,
+        tokens_b: list[int], # shape : (seq_len_b,)
+        tokenizer_b,
+        max_window: int = 50,                  # safety cap on window expansion
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+    """
+    Algorithm 1 from the paper.
+
+    Returns:
+        aligned_a: (N, hidden_dim_a) tensor of aligned activations from Model A
+        aligned_b: (N, hidden_dim_b) tensor of aligned activations from Model B
+    """
+    indices_a, indices_b = [], []
+
+    p_a, p_b = 0, 0
+    len_a, len_b = len(tokens_a), len(tokens_b)
+
+    while p_a < len_a and p_b < len_b:
+
+        # Skip non-content tokens (whitespace / special tokens)
+        while p_a < len_a and is_non_content(tokens_a[p_a], tokenizer_a):
+            p_a += 1
+        while p_b < len_b and is_non_content(tokens_b[p_b], tokenizer_b):
+            p_b += 1
+
+        if p_a >= len_a or p_b >= len_b:
+            break
+
+        s_a = tokenizer_a.decode([tokens_a[p_a]])
+        s_b = tokenizer_b.decode([tokens_b[p_b]])
+
+        # Case 1: simple 1-to-1 match
+        if normalize(s_a) == normalize(s_b):
+            indices_a.append(p_a)
+            indices_b.append(p_b)
+            p_a += 1
+            p_b += 1
+        
+        # Case 2: mismatch - expand windows until text matches
+        else:
+            e_a, e_b = p_a + 1, p_b + 1
+            found = False
+
+            while ((e_a - p_a) <= max_window or (e_b - p_b) <= max_window) and e_a <= len_a and e_b <= len_b:
+                w_a = tokenizer_a.decode(tokens_a[p_a:e_a])
+                w_b = tokenizer_b.decode(tokens_b[p_b:e_b])
+
+                if normalize(w_a) == normalize(w_b):
+                    # Take the final token's activation from each window
+                    indices_a.append(e_a - 1)
+                    indices_b.append(e_b - 1)
+                    p_a, p_b = e_a, e_b
+                    found = True
+                    break
+
+                # Expand the side with the shorter decoded text
+                if len(normalize(w_a)) < len(normalize(w_b)):
+                    if e_a < len_a:
+                        e_a += 1
+                    elif e_b < len_b:
+                        e_b += 1
+                    else:
+                        break
+                else:
+                    if e_b < len_b:
+                        e_b += 1
+                    elif e_a < len_a:
+                        e_a += 1
+                    else:
+                        break
+
+            if not found:
+                # Irreconcilable divergence - return what we have so far
+                break
+
+    if not indices_a:
+        return torch.empty(0), torch.empty(0)
+
+    return torch.tensor(indices_a), torch.tensor(indices_b)
+
+def make_cached_decoder(tokenizer):
+    """
+    Build a cached decode function for a tokenizer.
+    Since token_id -> decoded string is a pure function of the vocabulary,
+    results are memoized across all calls. Cache hit rate is very high in practice
+    because most tokens (punctuation, common words) repeat across samples.
+    """
+    @lru_cache(maxsize=None)
+    def decode_single(token_id: int) -> str:
+        return normalize(tokenizer.decode([token_id]))
+
+    @lru_cache(maxsize=None)
+    def is_non_content(token_id: int) -> bool:
+        if token_id in tokenizer.all_special_ids:
+            return True
+        return tokenizer.decode([token_id]).strip() == ""
+
+    return decode_single, is_non_content
+
+def align_activations(
+        tokens_a: list[int],
+        tokens_b: list[int],
+        decode_a,           # cached decoder from make_cached_decoder
+        decode_b,           # cached decoder from make_cached_decoder
+        is_non_content_a,   # cached non-content checker from make_cached_decoder
+        is_non_content_b,
+        max_window: int = 50,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+    """
+    Algorithm 1 from the paper, optimized:
+      - decode_a / decode_b are lru_cache'd: no repeated tokenizer.decode calls
+      - cumulative character spans replace repeated window decodes in the inner loop
+        (O(1) string slice vs O(window²) decode calls)
+      - non-content checks are also cached
+
+    Args:
+        tokens_a / tokens_b : raw token-id lists for each model
+        decode_a / decode_b : cached single-token decoders (make_cached_decoder)
+        is_non_content_a/b  : cached non-content checkers (make_cached_decoder)
+
+    Returns:
+        (indices_a, indices_b) : aligned index tensors, shape (N,) each
+    """
+    len_a, len_b = len(tokens_a), len(tokens_b)
+
+    # ------------------------------------------------------------------
+    # 1. Decode all tokens once (cached → nearly free on repeated calls)
+    # ------------------------------------------------------------------
+    pieces_a = [decode_a(t) for t in tokens_a]
+    pieces_b = [decode_b(t) for t in tokens_b]
+
+    # ------------------------------------------------------------------
+    # 2. Build cumulative character strings for O(1) window span lookup.
+    #    cumsum_a[i] = normalized text of tokens_a[0 .. i]  (inclusive)
+    #    Window text tokens_a[p:e]  =  cumsum_a[e-1][len(cumsum_a[p-1]):]
+    # ------------------------------------------------------------------
+    cumsum_a = []
+    acc = ""
+    for p in pieces_a:
+        acc += p
+        cumsum_a.append(acc)
+
+    cumsum_b = []
+    acc = ""
+    for p in pieces_b:
+        acc += p
+        cumsum_b.append(acc)
+
+    def window_text_a(start: int, end: int) -> str:
+        """Decoded text for tokens_a[start:end] — O(1) via cumsum."""
+        if end <= start:
+            return ""
+        prefix = cumsum_a[start - 1] if start > 0 else ""
+        return cumsum_a[end - 1][len(prefix):]
+
+    def window_text_b(start: int, end: int) -> str:
+        if end <= start:
+            return ""
+        prefix = cumsum_b[start - 1] if start > 0 else ""
+        return cumsum_b[end - 1][len(prefix):]
+
+    # ------------------------------------------------------------------
+    # 3. Main alignment loop  (logic identical to original Algorithm 1)
+    # ------------------------------------------------------------------
+    indices_a, indices_b = [], []
+    p_a, p_b = 0, 0
+
+    while p_a < len_a and p_b < len_b:
+
+        # Skip non-content tokens (cached)
+        while p_a < len_a and is_non_content_a(tokens_a[p_a]):
+            p_a += 1
+        while p_b < len_b and is_non_content_b(tokens_b[p_b]):
+            p_b += 1
+
+        if p_a >= len_a or p_b >= len_b:
+            break
+
+        # Case 1: 1-to-1 match
+        if pieces_a[p_a] == pieces_b[p_b]:
+            indices_a.append(p_a)
+            indices_b.append(p_b)
+            p_a += 1
+            p_b += 1
+            continue
+
+        # Case 2: mismatch — expand windows until decoded text matches.
+        # Window text is now O(1) via cumsum; no repeated decode calls.
+        e_a, e_b = p_a + 1, p_b + 1
+        found = False
+
+        while ((e_a - p_a) <= max_window or (e_b - p_b) <= max_window) \
+                and e_a <= len_a and e_b <= len_b:
+
+            w_a = window_text_a(p_a, e_a)
+            w_b = window_text_b(p_b, e_b)
+
+            if w_a == w_b:
+                indices_a.append(e_a - 1)
+                indices_b.append(e_b - 1)
+                p_a, p_b = e_a, e_b
+                found = True
+                break
+
+            # Expand the side with the shorter decoded text
+            if len(w_a) < len(w_b):
+                if e_a < len_a:
+                    e_a += 1
+                elif e_b < len_b:
+                    e_b += 1
+                else:
+                    break
+            else:
+                if e_b < len_b:
+                    e_b += 1
+                elif e_a < len_a:
+                    e_a += 1
+                else:
+                    break
+
+        if not found:
+            break
+
+    if not indices_a:
+        return torch.empty(0, dtype=torch.long), torch.empty(0, dtype=torch.long)
+
+    return torch.tensor(indices_a, dtype=torch.long), \
+           torch.tensor(indices_b, dtype=torch.long)
+
+def align_activations_batch(
+        input_ids_a: torch.Tensor,    # (batch, seq_len)
+        input_ids_b: torch.Tensor,    # (batch, seq_len)
+        tokenizer_a,
+        tokenizer_b,
+        max_window: int = 50,
+        num_workers: int | None = None,
+    ) -> list[tuple[torch.Tensor, torch.Tensor]]:
+    """
+    Parallel batched wrapper around align_activations.
+
+    Builds per-tokenizer caches once, then dispatches each sample to a
+    thread-pool worker.  tokenizer.decode releases the GIL so
+    ThreadPoolExecutor gives genuine parallelism here.
+
+    Args:
+        input_ids_a / _b : batched token-id tensors, shape (B, seq_len)
+        tokenizer_a / _b : HuggingFace tokenizers
+        max_window       : passed through to align_activations
+        num_workers      : thread count; defaults to min(B, cpu_count)
+
+    Returns:
+        List of (indices_a, indices_b) tuples, one per sample in the batch.
+    """
+    # Build shared caches — constructed once per tokenizer per call
+    # (lru_cache is attached to the closure so it persists across samples)
+    decode_a, is_non_content_a = make_cached_decoder(tokenizer_a)
+    decode_b, is_non_content_b = make_cached_decoder(tokenizer_b)
+
+    batch_size = input_ids_a.shape[0]
+    workers = num_workers or min(batch_size, os.cpu_count() or 4)
+
+    def _align_one(k: int):
+        ids_a = input_ids_a[k].tolist()
+        ids_b = input_ids_b[k].tolist()
+        return align_activations(
+            ids_a, ids_b,
+            decode_a, decode_b,
+            is_non_content_a, is_non_content_b,
+            max_window=max_window,
+        )
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(_align_one, range(batch_size)))
+
+    return results
+
+def aligned_filter_outliers(
+    aligned_a: torch.Tensor, 
+    aligned_b: torch.Tensor, 
+    z_thresh: float = 3.0
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """
+    Filter out aligned pairs where either side is an outlier in its own distribution.
+    
+    Args:
+        aligned_a: (N, hidden_dim_a) tensor of aligned activations from Model A
+        aligned_b: (N, hidden_dim_b) tensor of aligned activations from Model B
+        z_thresh: Z-score threshold for outlier detection (default: 3.0)
+        
+    Returns:
+        filtered_a: (M, hidden_dim_a) tensor of filtered activations from Model A
+        filtered_b: (M, hidden_dim_b) tensor of filtered activations from Model B
+    """
+    if aligned_a.size(0) == 0 or aligned_b.size(0) == 0:
+        return aligned_a, aligned_b
+
+    norms_a = torch.linalg.norm(aligned_a, dim=1)
+    norms_b = torch.linalg.norm(aligned_b, dim=1)
+
+    z_scores_a = (norms_a - norms_a.mean()) / norms_a.std()
+    z_scores_b = (norms_b - norms_b.mean()) / norms_b.std()
+
+    mask = (z_scores_a.abs() <= z_thresh) & (z_scores_b.abs() <= z_thresh)
+
+    return aligned_a[mask], aligned_b[mask]
+
+def _is_tuple(x):
+    return isinstance(x, tuple)
+
+def extract_activations(model, module, tokens, io, tracer_kwargs={}, ctx_len=128, return_input=False):
+    with torch.no_grad():
+        with model.trace(tokens,**tracer_kwargs, invoker_args={"truncation": True, "max_length": ctx_len}) as tracer:
+            if return_input:
+                input = model.inputs.save()
+            act = module.output if io == "out" else module.inputs
+            if _is_tuple(act):
+                act = act[0]
+            act = act.save()
+            tracer.stop()
+    if return_input:
+        return act, input
+    return act
+
+class AlignedActivationBuffer:
+    """
+    Same as saprmaks' `dictionary_learning/buffer.py` ActivationBuffer, but modified to handle multiple models and to align activations based on token indices.
+    """
+    DEBUG = False
+    if DEBUG:
+        tracer_kwargs = {'scan' : True, 'validate' : True}
+    else:
+        tracer_kwargs = {'scan' : False, 'validate' : False}
+
+    def __init__(self, 
+                data, # generator which yields text data
+                models : list[LanguageModel], # LanguageModel from which to extract activations
+                submodules, # submodule of the model from which to extract activations
+                d_submodule=None, # submodule dimension; if None, try to detect automatically
+                io='out', # can be 'in' or 'out'; whether to extract input or output activations
+                n_ctxs=3e4, # approximate number of contexts to store in the buffer
+                ctx_len=128, # length of each context
+                refresh_batch_size=512, # size of batches in which to process the data when adding to buffer
+                out_batch_size=8192, # size of batches in which to yield activations
+                device='cpu', # device on which to store the activations
+                # remove_bos: bool = False,
+                add_special_tokens: bool = True,
+                z_score: int | None = 5,
+                running_standardization: bool = False, # whether to keep a running estimate of activation mean and std for standardization
+                p=1.0, # proportion of matched tokens.
+            ):
+        
+        if io not in ['in', 'out']:
+            raise ValueError("io must be either 'in' or 'out'")
+        
+        if d_submodule is None:
+            d_submodule = []
+            for model, submodule in zip(models, submodules):
+                try:
+                    if io == 'in':
+                        d_submodule.append(submodule.in_features)
+                    else:
+                        d_submodule.append(submodule.out_features)
+                except:
+                    raise ValueError("d_submodule cannot be inferred and must be specified directly")
+        
+        # different activation buffers for each model, but a shared read mask since activations are aligned.
+        self.activations = [torch.empty(0, d, device=device, dtype=model.dtype) for d, model in zip(d_submodule, models)]
+        # matched is whether or not the activation should be considered for pair wise alignment losses or just distributional ones.
+        # Unmatched tokens should be scrambled, but it practice it does matter so ... la flemme :o
+        self.matched = [torch.empty(0, device=device, dtype=bool) for _ in d_submodule]
+        self.read = torch.zeros(0).bool()
+
+        self.data = data
+        self.models = models
+        self.submodules = submodules
+        self.d_submodule = d_submodule
+        self.io = io
+        self.n_ctxs = n_ctxs
+        self.ctx_len = ctx_len
+        self.activation_buffer_size = n_ctxs * ctx_len
+        self.refresh_batch_size = refresh_batch_size
+        self.out_batch_size = out_batch_size
+        self.batch_size = out_batch_size # when buffer is accessed as a dataloader, we need a batch size attribute for compatibility with training code.
+        self.device = device
+        self.add_special_tokens = add_special_tokens
+        # self.remove_bos = remove_bos
+        self.z_score = z_score
+        self.running_standardization = running_standardization
+        self.online_mean = [torch.zeros(d, device=device) for d in d_submodule]
+        self.online_var = [torch.ones(d, device=device) for d in d_submodule]
+        self.online_count = 0
+        self.p = p
+        
+        # if remove_bos and self.model.tokenizer.bos_token_id is None:
+        #     print(
+        #         "\n\n\nWARNING: remove_bos is True but tokenizer does not have a bos token. We are removing the first non-pad token instead. Don't use sequence packing.\n\n\n"
+        #     )
+    
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        """
+        Return a batch of activations
+        """
+        with torch.no_grad():
+            # if buffer is less than half full, refresh
+            if (~self.read).sum() < self.activation_buffer_size // 2:
+                self.refresh()
+
+            # return a batch
+            unreads = (~self.read).nonzero().squeeze()
+            idxs = unreads[torch.randperm(len(unreads), device=unreads.device)[:self.out_batch_size]]
+            self.read[idxs] = True
+            return [(act[idxs].float(), matched[idxs]) for act, matched in zip(self.activations, self.matched)]
+
+    def text_batch(self, batch_size=None):
+        """
+        Return a list of text
+        """
+        if batch_size is None:
+            batch_size = self.refresh_batch_size
+        try:
+            return [
+                next(self.data) for _ in range(batch_size)
+            ]
+        except StopIteration:
+            raise StopIteration("End of data stream reached")
+
+    def tokenized_batch(self, batch_size=None):
+        """
+        Return a batch of tokenized inputs.
+        """
+        texts = self.text_batch(batch_size=batch_size)
+        return [model.tokenizer(
+            texts,
+            return_tensors='pt',
+            max_length=self.ctx_len,
+            padding=True,
+            truncation=True,
+            add_special_tokens=self.add_special_tokens
+        ) for model in self.models]
+        
+    def refresh(self):
+        props = torch.cuda.get_device_properties(0)
+        total_mem = props.total_memory
+        peak_alloc = torch.cuda.max_memory_allocated()
+        peak_reserved = torch.cuda.max_memory_reserved()
+        # print(f"peak (alloc / reserved / total) before refresh: {peak_alloc / 1024**3:.1f}, {peak_reserved / 1024**3:.1f}; {total_mem / 1024**3:.1f} GB")
+        gc.collect()
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+
+        self.activations = [act[~self.read] for act in self.activations]
+        
+        current_idx = len(self.activations[0])
+        start_idx = current_idx
+        new_activations = [torch.empty(self.activation_buffer_size, d, device=self.device, dtype=model.dtype) for d, model in zip(self.d_submodule, self.models)]
+        for new_act, old_act in zip(new_activations, self.activations):
+            new_act[:len(old_act)] = old_act
+        self.activations = new_activations
+
+        pbar = tqdm(total=self.activation_buffer_size, initial=current_idx, desc="Refreshing activations")
+    
+        while current_idx < self.activation_buffer_size:
+            with torch.no_grad():
+                tokens = self.tokenized_batch()
+                hidden_states, masks, input_ids = [], [], []
+                for token, model, module in zip(tokens, self.models, self.submodules):
+                    hidden_state, input = extract_activations(model, module, token, self.io, self.tracer_kwargs, self.ctx_len, return_input=True)
+                    b, _, _ = hidden_state.shape
+
+                    mask = (input[1]["attention_mask"] != 0) # shape (batch_size, seq_len)
+                    hidden_state = hidden_state # shape (batch_size, seq_len, hidden_dim)
+                    if isinstance(hidden_state, tuple):
+                        hidden_state = hidden_state[0]
+                    
+                    # if self.z_score is not None:
+                    #     # some models (like Qwen) have random high norm activation sinks which reduce training effectiveness
+                    #     norms_BL = hidden_state.norm(dim=-1)
+                    #     norm_mask = (norms_BL - norms_BL.mean()) / norms_BL.std() > self.z_score
+                    #     mask = mask & ~norm_mask
+                    
+                    hidden_states.append(hidden_state)
+                    masks.append(mask)
+                    input_ids.append(input[1]["input_ids"])
+                
+                # TODO : align_activations only works for 2 models right now
+                # TODO : align_activations is not batched and is quite attrociously slow.
+                #        Ask https://arxiv.org/abs/2602.11729 for code ?
+                #        EDIT : I batchified and lru_cached it which massively speeds it up. But it's still non negligile.
+                
+                all_aligned = align_activations_batch(
+                    input_ids[0], input_ids[1],
+                    self.models[0].tokenizer, self.models[1].tokenizer,
+                )
+                for k, (idx_a, idx_b) in enumerate(all_aligned):
+                    for model_idx, idxs in enumerate([idx_a, idx_b]):
+                        aligned_mask = torch.zeros(
+                            masks[model_idx].shape[1],  # seq_len
+                            dtype=torch.bool,
+                            device=masks[model_idx].device
+                        )
+                        if len(idxs):
+                            aligned_mask[idxs] = True
+                        masks[model_idx][k] &= aligned_mask
+
+                remaining_space = self.activation_buffer_size - current_idx
+                assert remaining_space > 0
+
+                for i in range(len(self.models)):
+                    hidden_states[i] = hidden_states[i][masks[i]] # shape (num_aligned_tokens, hidden_dim)
+                    hidden_states[i] = hidden_states[i][:remaining_space]
+                    self.activations[i][current_idx:current_idx + len(hidden_states[i])] = hidden_states[i].to(self.device)
+                current_idx += len(hidden_states[0])
+            
+            pbar.update(len(hidden_states[0]))
+        pbar.close()
+        
+        # After refreshing, ensure no ood activations remain :
+        # TODO : also only works for two models. Should be trivial to extend to more.
+        self.activations = aligned_filter_outliers(self.activations[0], self.activations[1], z_thresh=self.z_score)
+        # update standardization stats if needed :
+        if self.running_standardization:
+            for i in range(len(self.models)):
+                act = self.activations[i][start_idx:].float()
+                batch_mean = act.mean(dim=0)
+                batch_var = act.var(dim=0, unbiased=False)
+                batch_count = act.shape[0]
+
+                delta = batch_mean - self.online_mean[i]
+                total_count = self.online_count + batch_count
+
+                new_mean = self.online_mean[i] + delta * batch_count / total_count
+                m_a = self.online_var[i] * self.online_count
+                m_b = batch_var * batch_count
+                M2 = m_a + m_b + delta.pow(2) * self.online_count * batch_count / total_count
+                new_var = M2 / total_count
+
+                self.online_mean[i] = new_mean
+                self.online_var[i] = new_var
+                
+                standardized_act = (act - new_mean) / torch.sqrt(new_var + 1e-5)
+                self.activations[i][start_idx:] = standardized_act.to(self.activations[i].dtype)
+            self.online_count += batch_count
+        
+        # this overwrites the previous values of matched, but since we don't scramble the unmatched, it doesn't really matter...
+        self.matched = [torch.rand(act.shape[0]) < self.p for act in self.activations]
+        
+        self.read = torch.zeros(len(self.activations[0]), dtype=torch.bool, device=self.device)
+        props = torch.cuda.get_device_properties(0)
+        total_mem = props.total_memory
+        peak_alloc = torch.cuda.max_memory_allocated()
+        peak_reserved = torch.cuda.max_memory_reserved()
+        # print(f"peak (alloc / reserved / total) during refresh: {peak_alloc / 1024**3:.1f}, {peak_reserved / 1024**3:.1f}; {total_mem / 1024**3:.1f} GB")
+
+    def get_standardization_stats(self) -> list[dict]:
+        """Export per-model standardization stats computed during training."""
+        return [
+            {"mean": self.online_mean[i].clone(), "std": torch.sqrt(self.online_var[i] + 1e-5).clone()}
+            for i in range(len(self.models))
+        ]
+
+@dataclass
+class ExtractionConfig:
+    ctx_len: int = 128
+    io: str = "out"                    # "in" or "out"
+    skip_first_n_tokens: int = 0       # e.g. 50 for github-code to skip license headers
+    device: str = "cuda"
+    tracer_kwargs: dict = None
+    add_special_tokens: bool = True
+ 
+    def __post_init__(self):
+        if self.tracer_kwargs is None:
+            self.tracer_kwargs = {"scan": False, "validate": False}
+
+import time
+
+def extract_activations_for_dataset(dataset, model_a, module_a, model_b, module_b, config: ExtractionConfig):
+    # This function extracts aligned activations. These should be used for pre-processing and storage.
+    # Loading scripts should turn these into a dataloader depending on the use case,
+    # it could mean pool over sequence length, or encode (using an SAE) and then mean pool these codes, etc.
+    
+    hidden_dict_a = {} # dict : profession -> (N_samples, n_aligned_tokens, hidden_dim)
+    hidden_dict_b = {} # dict : profession -> (N_samples, n_aligned_tokens, hidden_dim)
+    
+    # iterate over professions
+    for key, texts in tqdm(dataset.items()):
+        # texts is a list of b strings.
+        b = len(texts)
+        
+        tokenized_a, tokenized_b = [model.tokenizer(
+            texts,
+            return_tensors='pt',
+            max_length=config.ctx_len,
+            padding=True,
+            truncation=True,
+            add_special_tokens=config.add_special_tokens
+        ) for model in [model_a, model_b]]
+        
+        hidden_states, masks, input_ids = [], [], []
+        
+        for token, model, module in zip([tokenized_a, tokenized_b], [model_a, model_b], [module_a, module_b]):
+            hidden_state, input = extract_activations(model, module, token, config.io, config.tracer_kwargs, config.ctx_len, return_input=True)
+            b, _, _ = hidden_state.shape
+            
+            hidden_state = hidden_state # shape (batch_size, seq_len, hidden_dim)
+            if isinstance(hidden_state, tuple):
+                hidden_state = hidden_state[0]
+            
+            # mask out first n tokens if specified in config --- mask has format :
+            # [[0, 0, 0, 1, 1, 1, ...],   # sample 1
+            #  [0, 0, 1, 1, 1, ...],   # sample 2
+            #  ...]
+            # so first find the indices of the first non padded tokens for each sample, then set the next n indices to 0 as well.
+            mask = (input[1]["attention_mask"] != 0) # shape (batch_size, seq_len)
+            if config.skip_first_n_tokens > 0:
+                first_non_padded = mask.float().argmax(dim=1) # shape (batch_size,)
+                first_n_indices = first_non_padded[:, None] + torch.arange(config.skip_first_n_tokens, device=mask.device) # shape (batch_size, n)
+                mask.scatter_(1, first_n_indices, 0)
+            
+            hidden_states.append(hidden_state)
+            masks.append(mask)
+            input_ids.append(input[1]["input_ids"])
+
+        all_aligned = align_activations_batch(
+            input_ids[0], input_ids[1],
+            model_a.tokenizer, model_b.tokenizer,
+        )
+        for k, (idx_a, idx_b) in enumerate(all_aligned):
+            for model_idx, idxs in enumerate([idx_a, idx_b]):
+                aligned_mask = torch.zeros(
+                    masks[model_idx].shape[1],
+                    dtype=torch.bool,
+                    device=masks[model_idx].device,
+                )
+                if len(idxs):
+                    aligned_mask[idxs] = True
+                masks[model_idx][k] &= aligned_mask
+        
+        # store results in dicts
+        hidden_dict_a[key] = [h[m] for h, m in zip(hidden_states[0], masks[0])]
+        hidden_dict_b[key] = [h[m] for h, m in zip(hidden_states[1], masks[1])]
+    
+    return hidden_dict_a, hidden_dict_b
+
+def save_hidden_dicts(model_a_name, model_b_name, hidden_dict_a, hidden_dict_b, out_dir):
+    path_a = os.path.join(out_dir, f"{model_a_name}_aligned_activations.pt")
+    path_b = os.path.join(out_dir, f"{model_b_name}_aligned_activations.pt")
+
+    os.makedirs(os.path.dirname(path_a), exist_ok=True)
+    os.makedirs(os.path.dirname(path_b), exist_ok=True)
+
+    torch.save(hidden_dict_a, path_a)
+    torch.save(hidden_dict_b, path_b)

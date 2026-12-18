@@ -5,13 +5,22 @@
 *.eggs/
 *.log
 *.zip
+*.pkl
+*.png
+*.pt
 
 biblio/
 output/
+outputs/
 coco/
 myenv/
+checkpoints/
+human_data/
 
 TODO.md
 hf_token.txt
 requirements.txt
 .bashrc
+
+figures/
+wandb/
